@@ -61,6 +61,9 @@ COUNTRY_ALIASES = {
     "france": "FR",
     "italy": "IT",
     "spain": "ES",
+    "netherlands": "NL",
+    "netherland": "NL",
+    "the netherlands": "NL",
 }
 
 
@@ -88,6 +91,15 @@ COUNTRY_MAIN_AIRPORT = {
     "FR": "CDG",
     "IT": "FCO",
     "ES": "MAD",
+    "NL": "AMS",  # Netherlands
+    "CH": "ZRH",  # Switzerland
+    "VE": "CCS",  # Venezuela
+    "BR": "GRU",  # Brazil
+    "MX": "MEX",  # Mexico
+    "EG": "CAI",  # Egypt
+    "GR": "ATH",  # Greece
+    "PT": "LIS",  # Portugal
+    "NL": "AMS",
 }
 
 
@@ -119,6 +131,7 @@ CITY_MAIN_AIRPORT = {
     "rome": "FCO",
     "madrid": "MAD",
     "frankfurt": "FRA",
+    "amsterdam": "AMS",
 }
 
 
@@ -322,22 +335,23 @@ def find_location_mentions(query: str):
     return unique_mentions
 
 
+
 def parse_route(query: str):
     """
-    Returns:
-    dep_iata, arr_iata
+    Extract departure and arrival IATA codes.
 
-    Can return:
-    None, None  -> global live flights
-    DEL, NRT    -> filtered route
-    DEL, None   -> all flights from DEL
-    None, NRT   -> all flights to NRT
+    Examples:
+    India to Netherlands       -> DEL, AMS
+    Japan trip from India      -> DEL, NRT
+    to Japan from India        -> DEL, NRT
+    Japan trip                 -> DEL, NRT
+    flights from India         -> DEL, None
     """
 
-    q: str = query.strip()
+    q = query.strip()
     q_lower = q.lower()
 
-    # Global / all-country query
+    # 1. Global flight queries
     global_keywords = [
         "all country",
         "all countries",
@@ -352,71 +366,107 @@ def parse_route(query: str):
     if any(keyword in q_lower for keyword in global_keywords):
         return None, None
 
-    # Direct IATA code route: DEL to NRT
+    # 2. Direct IATA airport codes
     codes = re.findall(r"\b[A-Z]{3}\b", q)
 
-    if len(codes) >= 2:
-        dep = codes[0].upper()
-        arr = codes[1].upper()
+    valid_codes = [
+        code for code in codes
+        if code.upper() in AIRPORTS
+    ]
+
+    if len(valid_codes) >= 2:
+        return valid_codes[0], valid_codes[1]
+
+    # 3. Pattern: from India to Japan
+    match = re.search(
+        r"\bfrom\s+(.+?)\s+\bto\s+(.+?)"
+        r"(?=\s+(?:on|for|under|including|with|at)\b|[.!?]|$)",
+        q_lower
+    )
+
+    if match:
+        origin_text = match.group(1)
+        destination_text = match.group(2)
+
+        dep = resolve_location_to_iata(origin_text)
+        arr = resolve_location_to_iata(destination_text)
+
         return dep, arr
 
-    # Pattern: from X to Y
+    # 4. Pattern: to Japan from India
     match = re.search(
-        r"\bfrom\s+(.+?)\s+\bto\s+(.+?)(?:\s+(?:on|for|under|including|with|in|at)\b|[.!?]|$)",
-        q_lower,
+        r"\bto\s+(.+?)\s+\bfrom\s+(.+?)"
+        r"(?=\s+(?:on|for|under|including|with|at)\b|[.!?]|$)",
+        q_lower
     )
 
     if match:
-        origin_text = match.group(1)
-        dest_text = match.group(2)
-
-        dep_iata = resolve_location_to_iata(origin_text)
-        arr_iata = resolve_location_to_iata(dest_text)
-
-        return dep_iata, arr_iata
-
-    # Pattern: to Y from X
-    match = re.search(
-        r"\bto\s+(.+?)\s+\bfrom\s+(.+?)(?:\s+(?:on|for|under|including|with|in|at)\b|[.!?]|$)",
-        q_lower,
-    )
-
-    if match:
-        dest_text = match.group(1)
+        destination_text = match.group(1)
         origin_text = match.group(2)
 
-        dep_iata = resolve_location_to_iata(origin_text)
-        arr_iata = resolve_location_to_iata(dest_text)
+        dep = resolve_location_to_iata(origin_text)
+        arr = resolve_location_to_iata(destination_text)
 
-        return dep_iata, arr_iata
+        return dep, arr
 
-    # Pattern: flights from X
-    match = re.search(r"\bfrom\s+(.+?)(?:[.!?]|$)", q_lower)
+    # 5. Pattern: Japan trip from India
+    # Destination is mentioned before "from".
+    from_match = re.search(r"\bfrom\s+(.+?)$", q_lower)
+
+    if from_match:
+        origin_text = from_match.group(1)
+
+        # Remove date or additional request information
+        origin_text = re.split(
+            r"\b(?:on|for|under|including|with|at)\b",
+            origin_text
+        )[0].strip()
+
+        dep = resolve_location_to_iata(origin_text)
+
+        # Search for destination before "from"
+        destination_part = q_lower[:from_match.start()]
+
+        mentions = find_location_mentions(destination_part)
+
+        if mentions:
+            arr = resolve_location_to_iata(mentions[-1])
+            return dep, arr
+
+        return dep, None
+
+    # 6. Pattern: flights from India
+    match = re.search(
+        r"\bfrom\s+(.+?)(?:[.!?]|$)",
+        q_lower
+    )
 
     if match:
-        origin_text = match.group(1)
-        dep_iata = resolve_location_to_iata(origin_text)
-        return dep_iata, None
+        dep = resolve_location_to_iata(match.group(1))
+        return dep, None
 
-    # Pattern: flights to X
-    match = re.search(r"\bto\s+(.+?)(?:[.!?]|$)", q_lower)
+    # 7. Pattern: flights to Japan
+    match = re.search(
+        r"\bto\s+(.+?)(?:[.!?]|$)",
+        q_lower
+    )
 
     if match:
-        dest_text = match.group(1)
-        arr_iata = resolve_location_to_iata(dest_text)
-        return None, arr_iata
+        arr = resolve_location_to_iata(match.group(1))
+        return None, arr
 
-    # Fallback: find country/city mentions
+    # 8. Destination-only query: Japan trip
     mentions = find_location_mentions(q)
 
-    if len(mentions) >= 2:
-        dep_iata = resolve_location_to_iata(mentions[0])
-        arr_iata = resolve_location_to_iata(mentions[1])
-        return dep_iata, arr_iata
-
     if len(mentions) == 1:
-        arr_iata = resolve_location_to_iata(mentions[0])
-        return DEFAULT_ORIGIN_IATA, arr_iata
+        arr = resolve_location_to_iata(mentions[0])
+        return DEFAULT_ORIGIN_IATA, arr
+
+    # 9. Last-resort fallback
+    if len(mentions) >= 2:
+        dep = resolve_location_to_iata(mentions[0])
+        arr = resolve_location_to_iata(mentions[1])
+        return dep, arr
 
     return None, None
 
@@ -478,6 +528,12 @@ def search_flights(query: str, limit: int = 10):
 
     dep_iata, arr_iata = parse_route(query)
 
+    print("\n========== FLIGHT ROUTE DEBUG ==========")
+    print("Original Query:", query)
+    print("Departure IATA:", dep_iata)
+    print("Arrival IATA:", arr_iata)
+    print("=======================================\n")
+
     params = {
         "access_key": API_KEY,
         "limit": min(limit, 100),
@@ -491,6 +547,7 @@ def search_flights(query: str, limit: int = 10):
 
     try:
         response = requests.get(BASE_URL, params=params, timeout=30)
+        print("API Status:", response.status_code)
         data = response.json()
         #print(f"Flight Response Object : \n {data} \n\n ")
     except requests.exceptions.RequestException as e:

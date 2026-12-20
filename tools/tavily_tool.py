@@ -11,7 +11,7 @@ def tavily_search(query: str):
     response = client.search(
         query = query,
         max_results= 5)
-    print(response)
+    #print(response)
 
     results = []
     for i, r in enumerate(response["results"], 1):
